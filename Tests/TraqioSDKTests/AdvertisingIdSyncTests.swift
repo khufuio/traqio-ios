@@ -26,4 +26,38 @@ final class AdvertisingIdSyncTests: XCTestCase {
       idfa
     )
   }
+
+  // HQ cmx4z20d: the IDFA read only after the app's own consent (setAdvertisingIdConsent).
+
+  func testAnAppThatWillAskReadsNothingUntilTheAnswer() {
+    XCTAssertFalse(TraqioAdvertisingIdSync.collects(answer: nil, waitForConsent: true, collectAdvertisingId: true))
+    XCTAssertTrue(TraqioAdvertisingIdSync.installPending(answer: nil, waitForConsent: true))
+    XCTAssertFalse(TraqioAdvertisingIdSync.installPending(answer: "granted", waitForConsent: true))
+    XCTAssertTrue(TraqioAdvertisingIdSync.collects(answer: nil, waitForConsent: false, collectAdvertisingId: true))
+    XCTAssertFalse(TraqioAdvertisingIdSync.collects(answer: "denied", waitForConsent: false, collectAdvertisingId: true))
+  }
+
+  func testAYesPostsTheIdOnceWithTheAnswer() {
+    let post = TraqioAdvertisingIdSync.next(answer: "granted", collects: true, installSent: true, current: idfa, acknowledged: nil, answerSent: nil)
+    XCTAssertEqual(post, .init(advertisingId: idfa, consent: "granted"))
+    XCTAssertNil(TraqioAdvertisingIdSync.next(answer: "granted", collects: true, installSent: true, current: idfa, acknowledged: idfa, answerSent: "granted"))
+  }
+
+  func testAYesBeforeATTIsSaidOnceWithoutAnId() {
+    let post = TraqioAdvertisingIdSync.next(answer: "granted", collects: true, installSent: true, current: nil, acknowledged: nil, answerSent: nil)
+    XCTAssertEqual(post, .init(advertisingId: nil, consent: "granted"))
+    XCTAssertNil(TraqioAdvertisingIdSync.next(answer: "granted", collects: true, installSent: true, current: nil, acknowledged: nil, answerSent: "granted"))
+  }
+
+  func testANoIsSaidOnceAndALaterYesSendsTheIdAgain() {
+    XCTAssertEqual(
+      TraqioAdvertisingIdSync.next(answer: "denied", collects: false, installSent: true, current: nil, acknowledged: idfa, answerSent: nil),
+      .init(advertisingId: nil, consent: "denied")
+    )
+    XCTAssertNil(TraqioAdvertisingIdSync.next(answer: "denied", collects: false, installSent: true, current: nil, acknowledged: "", answerSent: "denied"))
+    XCTAssertEqual(
+      TraqioAdvertisingIdSync.next(answer: "granted", collects: true, installSent: true, current: idfa, acknowledged: "", answerSent: "denied"),
+      .init(advertisingId: idfa, consent: "granted")
+    )
+  }
 }

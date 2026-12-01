@@ -28,6 +28,10 @@ public enum Traqio {
   /// The IDFA the server last acknowledged (todo cmwlauev), per mode like the install flag.
   private static let adIdSentKey = "traq_ad_id_sent"
   private static let adIdPath = "/ingest/advertising-id"
+  /// The user's answer to the app's advertising-id consent (`setAdvertisingIdConsent`,
+  /// HQ cmx4z20d), and the id-less answer the server last acknowledged (per mode).
+  private static let adIdConsentKey = "traq_ad_id_consent"
+  private static let adIdAnswerSentKey = "traq_ad_id_answer_sent"
   // Ad impressions: their own queue, the batch id persisted beside it so a retry
   // after a crash reuses it and the server dedups instead of double-counting.
   private static let adQueueKey = "traq_ad_queue"
@@ -38,7 +42,7 @@ public enum Traqio {
   private static let superPropsKey = "traq_super_props"
   /// `group()`'s groups (B2B accounts), kept across launches beside the super-properties.
   private static let groupsKey = "traq_groups"
-  private static let sdkVersion = "0.3.0"
+  private static let sdkVersion = "0.4.0"
   private static let maxBatch = 20
   private static let maxQueue = 500
   private static let baseRetry: TimeInterval = 1
@@ -62,6 +66,7 @@ public enum Traqio {
   private static var context: [String: Any] = [:]
   private static var deepLinking = true
   private static var collectAdvertisingId = false
+  private static var waitForAdvertisingIdConsent = false
   private static var debug = false
   private static var testAds = false
   /// Once `adRevenue` captures a network, its manual calls are ignored (HQ cmwfq3ij).
@@ -89,6 +94,7 @@ public enum Traqio {
   /// build (or the reverse) still reports its own install.
   private static var installKey: String { debug ? installSentKey + "_debug" : installSentKey }
   private static var adIdKey: String { debug ? adIdSentKey + "_debug" : adIdSentKey }
+  private static var adIdAnswerKey: String { debug ? adIdAnswerSentKey + "_debug" : adIdAnswerSentKey }
 
   /// - Parameters:
   ///   - deepLinking: default true. On the first launch of a fresh install, asks
@@ -112,10 +118,16 @@ public enum Traqio {
   ///     is logged by the API (proof the pipe works) but never counted.
   ///   - adRevenue: capture ad revenue with no code per ad (HQ cmwfo9pd) — see
   ///     `TraqioAdRevenueOptions`. Neither ad SDK becomes a dependency.
+  ///   - waitForAdvertisingIdConsent: default false (HQ cmx4z20d). True = the app asks
+  ///     its user for advertising-id consent (and ATT) AFTER `start` and reports the
+  ///     answer with `setAdvertisingIdConsent(_:)`. Until then the IDFA is NOT read
+  ///     (`collectAdvertisingId` is ignored) and the server holds the install's Meta /
+  ///     TikTok postback, at most an hour, so the IDFA leaves with it.
   public static func start(
     sdkKey: String, endpoint: String, userId: String? = nil, deepLinking: Bool = true, consent: Bool? = nil,
     collectAdvertisingId: Bool = false, debug: Bool? = nil, testAds: Bool = false,
-    adRevenue: TraqioAdRevenueOptions = TraqioAdRevenueOptions()
+    adRevenue: TraqioAdRevenueOptions = TraqioAdRevenueOptions(),
+    waitForAdvertisingIdConsent: Bool = false
   ) {
     // On the caller's thread, before any ad can load: the hooks must be in place
     // before the app's first `load`, and AppLovin wants its subscriber at launch.
@@ -129,6 +141,7 @@ public enum Traqio {
       if let userId = userId { self.userId = userId }
       self.deepLinking = deepLinking
       self.collectAdvertisingId = collectAdvertisingId
+      self.waitForAdvertisingIdConsent = waitForAdvertisingIdConsent
       self.debug = debug ?? detectDebug()
       self.testAds = testAds
       if let consent = consent { storeConsent(consent) }
@@ -206,6 +219,37 @@ public enum Traqio {
   /// and the app's console setting decides.
   public static func setConsent(_ granted: Bool) {
     q.async { storeConsent(granted) }
+  }
+
+  /// The user's answer to YOUR advertising-id consent (GDPR / ePrivacy CMP, ATT) —
+  /// HQ todo cmx4z20d. Call it once the user has answered, at any launch; persisted.
+  /// On iOS call it AFTER your ATT prompt: the IDFA exists only once ATT is authorized.
+  ///
+  /// `true` turns IDFA collection on from now: the SDK reads it (never prompting) and
+  /// sends it once. With `waitForAdvertisingIdConsent` at `start`, the install's Meta /
+  /// TikTok postback was held for it and now leaves with it (a yes before ATT releases
+  /// it without; the IDFA follows at the next foreground). `false` stops collection,
+  /// tells the server to forget an IDFA it kept, and lets a held install leave without
+  /// one. First-party measurement is unchanged either way. Overrides
+  /// `collectAdvertisingId` once called.
+  ///
+  ///   ATTrackingManager.requestTrackingAuthorization { status in
+  ///     Traqio.setAdvertisingIdConsent(status == .authorized)
+  ///   }
+  public static func setAdvertisingIdConsent(_ granted: Bool) {
+    q.async {
+      UserDefaults.standard.set(granted ? TraqioAdvertisingIdSync.granted : TraqioAdvertisingIdSync.denied, forKey: adIdConsentKey)
+      if started { syncAdvertisingId() }
+    }
+  }
+
+  /// May the IDFA be read right now — see TraqioAdvertisingIdSync.collects.
+  private static var collectsAdvertisingId: Bool {
+    TraqioAdvertisingIdSync.collects(
+      answer: UserDefaults.standard.string(forKey: adIdConsentKey),
+      waitForConsent: waitForAdvertisingIdConsent,
+      collectAdvertisingId: collectAdvertisingId
+    )
   }
 
   // ── deep links (docs/DEEP_LINKING.md) ──────────────────
@@ -765,8 +809,12 @@ public enum Traqio {
     if defaults.bool(forKey: installKey) { return }
     var install: [String: Any] = ["platform": "ios", "context": context]
     if let userId = userId { install["appUserId"] = userId }
-    let idfa = collectAdvertisingId ? TraqioAdvertisingId.read() : nil
+    let idfa = collectsAdvertisingId ? TraqioAdvertisingId.read() : nil
     if let idfa = idfa { install["advertisingId"] = idfa }
+    // The app has not asked yet: the server holds the install postback for the IDFA.
+    if TraqioAdvertisingIdSync.installPending(
+      answer: defaults.string(forKey: adIdConsentKey), waitForConsent: waitForAdvertisingIdConsent
+    ) { install["advertisingIdPending"] = true }
     post(["sdkKey": sdkKey, "install": install]) { ok in
       guard ok else { return }
       q.async {
@@ -783,22 +831,38 @@ public enum Traqio {
   /// and foreground — reading never prompts (decision cmvjohk6) — and posted ONCE
   /// when it differs from the one the server last acknowledged. Only after the
   /// install is reported; a failed post is retried at the next foreground.
+  ///
+  /// Also where `setAdvertisingIdConsent` lands (HQ cmx4z20d): a yes sends the IDFA
+  /// (or the answer alone when there is none), a no is said once.
   private static func syncAdvertisingId() {
     if syncingAdId { return }
     let defaults = UserDefaults.standard
-    guard let idfa = TraqioAdvertisingIdSync.toPost(
-      collect: collectAdvertisingId,
+    let answer = defaults.string(forKey: adIdConsentKey)
+    let collects = collectsAdvertisingId
+    guard let next = TraqioAdvertisingIdSync.next(
+      answer: answer,
+      collects: collects,
       installSent: defaults.bool(forKey: installKey),
-      current: collectAdvertisingId ? TraqioAdvertisingId.read() : nil,
-      acknowledged: defaults.string(forKey: adIdKey)
+      current: collects ? TraqioAdvertisingId.read() : nil,
+      acknowledged: defaults.string(forKey: adIdKey),
+      answerSent: defaults.string(forKey: adIdAnswerKey)
     ) else { return }
     syncingAdId = true
-    var body: [String: Any] = ["sdkKey": sdkKey, "deviceId": deviceId(), "advertisingId": idfa]
+    var body: [String: Any] = ["sdkKey": sdkKey, "deviceId": deviceId()]
+    if let idfa = next.advertisingId { body["advertisingId"] = idfa }
+    if let consent = next.consent { body["advertisingIdConsent"] = consent }
     if let userId = userId { body["appUserId"] = userId }
     post(body, path: adIdPath) { ok in
       q.async {
         syncingAdId = false
-        if ok { defaults.set(idfa, forKey: adIdKey) }
+        guard ok else { return }
+        if let idfa = next.advertisingId {
+          defaults.set(idfa, forKey: adIdKey)
+        } else if next.consent == TraqioAdvertisingIdSync.denied {
+          // A no forgets the id here too, so a later yes sends it again.
+          defaults.set("", forKey: adIdKey)
+        }
+        if let consent = next.consent { defaults.set(consent, forKey: adIdAnswerKey) }
       }
     }
   }
@@ -874,11 +938,49 @@ public enum Traqio {
   }
 }
 
-/// When the IDFA has to be posted after the install (todo cmwlauev) — pure, so it is
-/// tested without a device. Nil = nothing to send.
+/// When the IDFA may be read and what has to be posted after the install (todo
+/// cmwlauev, HQ cmx4z20d) — pure, so it is tested without a device. Same rules as
+/// @traqio/core and AdvertisingIdRules.kt in packages/sdk-android.
 enum TraqioAdvertisingIdSync {
+  static let granted = "granted"
+  static let denied = "denied"
+
+  /// One post to `/ingest/advertising-id`. Both nil never happens.
+  struct Post: Equatable {
+    let advertisingId: String?
+    let consent: String?
+  }
+
+  /// The stored answer first; then, for an app that said it would ask, no until it
+  /// has; then the `collectAdvertisingId` opt-in (decision cmvjohk6).
+  static func collects(answer: String?, waitForConsent: Bool, collectAdvertisingId: Bool) -> Bool {
+    if answer == granted { return true }
+    if answer == denied { return false }
+    return !waitForConsent && collectAdvertisingId
+  }
+
+  /// The install asks the server to hold its postback: the app has not asked yet.
+  static func installPending(answer: String?, waitForConsent: Bool) -> Bool {
+    waitForConsent && answer == nil
+  }
+
+  /// The post owed after the install, or nil. Nil before the install is reported.
+  static func next(
+    answer: String?, collects: Bool, installSent: Bool, current: String?, acknowledged: String?, answerSent: String?
+  ) -> Post? {
+    guard installSent else { return nil }
+    if answer == denied { return answerSent == denied ? nil : Post(advertisingId: nil, consent: denied) }
+    guard collects else { return nil }
+    if let current = current { return current == acknowledged ? nil : Post(advertisingId: current, consent: answer) }
+    // A yes on a device with no IDFA to give (ATT not authorized): said once, so a
+    // held install stops waiting for it.
+    if answer == granted, answerSent != granted { return Post(advertisingId: nil, consent: granted) }
+    return nil
+  }
+
+  /// The `collectAdvertisingId`-only rule (todo cmwlauev): the IDFA to post, or nil.
   static func toPost(collect: Bool, installSent: Bool, current: String?, acknowledged: String?) -> String? {
-    guard collect, installSent, let current = current, current != acknowledged else { return nil }
-    return current
+    next(answer: nil, collects: collect, installSent: installSent, current: current, acknowledged: acknowledged, answerSent: nil)?
+      .advertisingId
   }
 }

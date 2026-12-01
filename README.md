@@ -144,6 +144,17 @@ otherwise once, at the first start or return to the foreground after they allowe
 conversions; it is dropped if the user withdraws ATT or denies consent. It is never used
 as the user's identity — that stays the SDK's first-party device id and your user id.
 
+Your app asks after the first launch? Start with `waitForAdvertisingIdConsent: true` and
+report the ATT answer: the IDFA is not read before it, and the install's Meta / TikTok
+postback waits up to one hour for it.
+
+```swift
+Traqio.start(sdkKey: "SDK_KEY", endpoint: "https://api.traqio.app", waitForAdvertisingIdConsent: true)
+ATTrackingManager.requestTrackingAuthorization { status in
+  Traqio.setAdvertisingIdConsent(status == .authorized)
+}
+```
+
 ## Ad revenue (AdMob, AppLovin MAX)
 
 ```swift
