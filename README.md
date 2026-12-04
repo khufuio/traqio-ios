@@ -48,8 +48,15 @@ struct MyApp: App {
 
 ```swift
 Traqio.setUserId(user.id)   // the same id you give RevenueCat (app_user_id)
-Traqio.track("purchase", value: 9.99, currency: "EUR")   // also moves the SKAN conversion value
+Traqio.track("purchase", value: 9.99, currency: "EUR",  // also moves the SKAN conversion value
+             transactionId: String(transaction.id))     // StoreKit 2 Transaction.id
 ```
+
+Pass the store's **transaction id** with a purchase (StoreKit 2's `Transaction.id`, StoreKit 1's `transactionIdentifier`): the server then keys the
+event on the same id RevenueCat / App Store Server Notifications / Play RTDN produce
+for that transaction, so a purchase they also report is counted **once**. Without it,
+such a purchase is counted twice (console warning `revenue_sdk_unkeyed`). `store`
+defaults to `app_store`; also `mac_app_store`, `amazon`, `stripe`.
 
 ## Product analytics
 

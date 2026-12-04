@@ -42,7 +42,7 @@ public enum Traqio {
   private static let superPropsKey = "traq_super_props"
   /// `group()`'s groups (B2B accounts), kept across launches beside the super-properties.
   private static let groupsKey = "traq_groups"
-  private static let sdkVersion = "0.4.0"
+  private static let sdkVersion = "0.5.0"
   private static let maxBatch = 20
   private static let maxQueue = 500
   private static let baseRetry: TimeInterval = 1
@@ -329,12 +329,27 @@ public enum Traqio {
     }
   }
 
-  public static func track(_ name: String, value: Double? = nil, currency: String? = nil) {
+  /// A conversion event — a purchase, a sign-up — attributed to the install's source
+  /// and forwarded to the ad networks. `value` is revenue DECLARED by the app.
+  ///
+  /// `transactionId` is the STORE's id for this purchase — StoreKit 2's
+  /// `Transaction.id` (`String(transaction.id)`), StoreKit 1's
+  /// `transactionIdentifier`. With it, the server keys the event on the same id
+  /// RevenueCat / App Store Server Notifications produce for that transaction, so a
+  /// purchase they also report is counted once; without it, twice. `store` defaults
+  /// to `app_store` (`mac_app_store`, `play_store`, `amazon`, `stripe`).
+  ///
+  ///   Traqio.track("purchase", value: 9.99, currency: "EUR", transactionId: String(transaction.id))
+  public static func track(
+    _ name: String, value: Double? = nil, currency: String? = nil,
+    transactionId: String? = nil, store: String? = nil
+  ) {
     q.async {
       guard started else { return }
       var e: [String: Any] = ["name": name, "eventId": UUID().uuidString]
       if let value = value { e["value"] = value }
       if let currency = currency { e["currency"] = currency }
+      for (k, v) in TraqioRevenueKey.fields(transactionId: transactionId, store: store) { e[k] = v }
       var arr = loadQueue()
       arr.append(e)
       if arr.count > maxQueue { arr.removeFirst(arr.count - maxQueue) }
