@@ -42,7 +42,7 @@ public enum Traqio {
   private static let superPropsKey = "traq_super_props"
   /// `group()`'s groups (B2B accounts), kept across launches beside the super-properties.
   private static let groupsKey = "traq_groups"
-  private static let sdkVersion = "0.5.0"
+  private static let sdkVersion = "0.6.0"
   private static let maxBatch = 20
   private static let maxQueue = 500
   private static let baseRetry: TimeInterval = 1
@@ -67,6 +67,12 @@ public enum Traqio {
   private static var deepLinking = true
   private static var collectAdvertisingId = false
   private static var waitForAdvertisingIdConsent = false
+  /// The environment this run reports, resolved by `start`; nil until then.
+  private static var detected: TraqioEnvironment?
+  /// Its own lock: `q` waits for StoreKit inside `start`, and reading a flag from the
+  /// main thread must not wait with it.
+  private static let detectedLock = NSLock()
+  /// True in Test mode: any environment but production.
   private static var debug = false
   private static var testAds = false
   /// Once `adRevenue` captures a network, its manual calls are ignored (HQ cmwfq3ij).
@@ -74,20 +80,50 @@ public enum Traqio {
   /// Session, screen in view and super-properties — read from storage on first use.
   private static var analyticsState: TraqioAnalyticsState?
 
-  /// Whether this install's traffic is flagged as debug — shown in the console's
-  /// Debug view, never counted, attributed, forwarded to ad networks or billed.
-  /// Resolved by `start`; false before it.
-  public static var isDebug: Bool { q.sync { debug } }
+  /// `production`, `sandbox` (TestFlight, App Review) or `debug` — see the
+  /// `environment` parameter of `start`. Nil until `start` has settled it.
+  public static var environment: String? {
+    detectedLock.lock()
+    defer { detectedLock.unlock() }
+    return detected?.environment
+  }
 
-  /// `DEBUG` is the configuration this package is compiled with; SwiftPM and
-  /// CocoaPods build it with the host app's, so a Debug-scheme run is flagged and an
-  /// App Store / TestFlight (Release) build is not. A simulator is never a real user.
-  private static func detectDebug() -> Bool {
-    #if DEBUG || targetEnvironment(simulator)
-    return true
-    #else
-    return false
-    #endif
+  /// Whether this app reports to the product's Test mode: any environment but
+  /// `production`. False until `start` has settled it.
+  public static var isDebug: Bool { environment.map { $0 != TraqioEnvironment.production } ?? false }
+
+  /// What every request body carries: the environment, and `debug` in Test mode only —
+  /// what a server from before `appEnvironment` reads.
+  static var environmentFields: [String: Any] {
+    detectedLock.lock()
+    defer { detectedLock.unlock() }
+    guard let detected = detected else { return [:] }
+    var fields: [String: Any] = ["appEnvironment": detected.environment, "environmentSignal": detected.signal]
+    if detected.environment != TraqioEnvironment.production { fields["debug"] = true }
+    return fields
+  }
+
+  /// On `q`, before anything is sent: the first request already carries the answer.
+  /// Waits for StoreKit at most `TraqioEnvironment`'s timeout.
+  private static func settleEnvironment(_ environment: String?, debug: Bool?) {
+    var answer: TraqioEnvironment
+    if let environment = environment, [TraqioEnvironment.production, TraqioEnvironment.sandbox, TraqioEnvironment.debug].contains(environment) {
+      answer = TraqioEnvironment(environment: environment, signal: "override")
+    } else if let debug = debug {
+      answer = TraqioEnvironment(environment: debug ? TraqioEnvironment.debug : TraqioEnvironment.production, signal: "override")
+    } else {
+      answer = TraqioEnvironment(environment: TraqioEnvironment.production, signal: "none")
+      let settled = DispatchSemaphore(value: 0)
+      TraqioEnvironment.detect { found in
+        answer = found
+        settled.signal()
+      }
+      settled.wait()
+    }
+    detectedLock.lock()
+    detected = answer
+    detectedLock.unlock()
+    self.debug = answer.environment != TraqioEnvironment.production
   }
 
   /// The install flag is kept per mode, so a release build installed over a debug
@@ -111,9 +147,7 @@ public enum Traqio {
   ///     onboarding wants. It sharpens attribution for the networks that attribute by
   ///     IDFA (Unity Ads, AppLovin) and is sent to Meta as `madid` with the device's
   ///     later conversions; it is never used as the user's identity.
-  ///   - debug: nil (default) detects a development build — compiled in the DEBUG
-  ///     configuration, or running in a simulator. True / false overrides it. Debug
-  ///     traffic is kept out of stats, attribution and billing.
+  ///   - debug: shorthand for `environment`: true = `debug`, false = `production`.
   ///   - testAds: true while the app serves AdMob / MAX TEST ad units — their revenue
   ///     is logged by the API (proof the pipe works) but never counted.
   ///   - adRevenue: capture ad revenue with no code per ad (HQ cmwfo9pd) — see
@@ -123,11 +157,15 @@ public enum Traqio {
   ///     answer with `setAdvertisingIdConsent(_:)`. Until then the IDFA is NOT read
   ///     (`collectAdvertisingId` is ignored) and the server holds the install's Meta /
   ///     TikTok postback, at most an hour, so the IDFA leaves with it.
+  ///   - environment: nil (default) = detected: a DEBUG build or a simulator (`debug`),
+  ///     TestFlight and App Review (`sandbox`), the App Store (`production`) — see
+  ///     `TraqioEnvironment`. `production` is the product's Live mode, the others its
+  ///     Test mode: shown there, never counted in Live, attributed, forwarded or billed.
   public static func start(
     sdkKey: String, endpoint: String, userId: String? = nil, deepLinking: Bool = true, consent: Bool? = nil,
     collectAdvertisingId: Bool = false, debug: Bool? = nil, testAds: Bool = false,
     adRevenue: TraqioAdRevenueOptions = TraqioAdRevenueOptions(),
-    waitForAdvertisingIdConsent: Bool = false
+    waitForAdvertisingIdConsent: Bool = false, environment: String? = nil
   ) {
     // On the caller's thread, before any ad can load: the hooks must be in place
     // before the app's first `load`, and AppLovin wants its subscriber at launch.
@@ -142,7 +180,7 @@ public enum Traqio {
       self.deepLinking = deepLinking
       self.collectAdvertisingId = collectAdvertisingId
       self.waitForAdvertisingIdConsent = waitForAdvertisingIdConsent
-      self.debug = debug ?? detectDebug()
+      settleEnvironment(environment, debug: debug)
       self.testAds = testAds
       if let consent = consent { storeConsent(consent) }
       buildContext()
@@ -154,7 +192,7 @@ public enum Traqio {
       // valid 24h, so this runs on every cold start until one is handed over — see
       // TraqioAdServices.
       TraqioAdServices.start(
-        sdkKey: sdkKey, endpoint: self.endpoint, deviceId: deviceId(), userId: userId, debug: self.debug
+        sdkKey: sdkKey, endpoint: self.endpoint, deviceId: deviceId(), userId: userId
       )
       // Read BEFORE the install is marked sent: only a fresh install may ask for a
       // deferred link.
@@ -163,7 +201,7 @@ public enum Traqio {
       // An IDFA the install could not carry (ATT granted at an earlier launch, after it).
       syncAdvertisingId()
       if deepLinking {
-        TraqioDeepLinks.start(sdkKey: sdkKey, endpoint: self.endpoint, freshInstall: freshInstall, debug: self.debug)
+        TraqioDeepLinks.start(sdkKey: sdkKey, endpoint: self.endpoint, freshInstall: freshInstall)
       }
       // Always, not debounced: start() means the app was opened, and the first open
       // of a day is the one the whole retention number rests on.
@@ -339,10 +377,14 @@ public enum Traqio {
   /// purchase they also report is counted once; without it, twice. `store` defaults
   /// to `app_store` (`mac_app_store`, `play_store`, `amazon`, `stripe`).
   ///
+  /// `sandbox`: true when the STORE says this purchase is a test (StoreKit 2,
+  /// `transaction.environment != .production`): it goes to Test mode and never counts
+  /// as revenue, whatever environment the app runs in.
+  ///
   ///   Traqio.track("purchase", value: 9.99, currency: "EUR", transactionId: String(transaction.id))
   public static func track(
     _ name: String, value: Double? = nil, currency: String? = nil,
-    transactionId: String? = nil, store: String? = nil
+    transactionId: String? = nil, store: String? = nil, sandbox: Bool = false
   ) {
     q.async {
       guard started else { return }
@@ -350,6 +392,7 @@ public enum Traqio {
       if let value = value { e["value"] = value }
       if let currency = currency { e["currency"] = currency }
       for (k, v) in TraqioRevenueKey.fields(transactionId: transactionId, store: store) { e[k] = v }
+      if sandbox { e["sandbox"] = true }
       var arr = loadQueue()
       arr.append(e)
       if arr.count > maxQueue { arr.removeFirst(arr.count - maxQueue) }
@@ -782,6 +825,7 @@ public enum Traqio {
       "sdkVersion": sdkVersion,
     ]
     if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String { c["appVersion"] = v }
+    if let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String { c["appBuild"] = b }
     context = c
   }
 
@@ -939,8 +983,7 @@ public enum Traqio {
     // cmvjohk6): Meta hears `advertiser_tracking_enabled: true` only for `authorized`
     // (todo cmwl6oko), and the server keeps an IDFA only under it (todo cmwlauev).
     if path == "/ingest" || path == adIdPath, let att = TraqioAdvertisingId.trackingAuthorization() { body["att"] = att }
-    // Omitted in production, so a release body stays the same as before.
-    if debug { body["debug"] = true }
+    body.merge(environmentFields) { _, new in new }
     guard let url = URL(string: "\(endpoint)\(path)"),
           let data = try? JSONSerialization.data(withJSONObject: body) else { done(nil); return }
     var req = URLRequest(url: url)

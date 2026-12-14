@@ -39,7 +39,7 @@ public enum TraqioAdServices {
   /// app that logs an error on a device with no Search Ads install (which is most of
   /// them) is noise. `attributionToken()` throws on a device where the framework has
   /// nothing to give — a simulator, a device with no attribution record at all.
-  static func start(sdkKey: String, endpoint: String, deviceId: String, userId: String?, debug: Bool) {
+  static func start(sdkKey: String, endpoint: String, deviceId: String, userId: String?) {
     q.async {
       let defaults = UserDefaults.standard
       if defaults.bool(forKey: sentKey) { return }
@@ -56,7 +56,7 @@ public enum TraqioAdServices {
 
       var body: [String: Any] = ["sdkKey": sdkKey, "token": token, "deviceId": deviceId]
       if let userId = userId { body["appUserId"] = userId }
-      if debug { body["debug"] = true }
+      body.merge(Traqio.environmentFields) { _, new in new }
       post(endpoint: endpoint, body: body) { ok in
         // Only mark sent on success, so a failed post retries on the next launch —
         // inside the 24h window, which is what makes the retry worth anything.

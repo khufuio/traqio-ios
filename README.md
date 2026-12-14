@@ -85,7 +85,7 @@ before `start` wait for it. Properties must survive JSON and stay under 4 KB, el
 are dropped and the event kept; names starting with `$` are reserved. The same screen
 twice in a row counts once, and later events carry the screen in view. A session ends
 after 30 idle minutes. Trait values are text, numbers or booleans — never an email or
-a name. Debug builds land in Analytics › Realtime › Debug and are counted nowhere.
+a name. Debug builds land in the console's Test mode (Analytics) and are counted nowhere.
 
 ## Groups (B2B accounts)
 
@@ -176,20 +176,40 @@ Traqio.start(sdkKey: "SDK_KEY", endpoint: "https://api.traqio.app",
 
 Details, the manual fallback and the automation level of every platform: https://traqio.app/docs/integrations/admob
 
-## Debug builds
+## Live and Test
 
-A build compiled in the **Debug** configuration (SwiftPM and CocoaPods build the SDK
-with your app's configuration) or running in a **simulator** is flagged as debug
-traffic. TestFlight and App Store builds are Release, so they are not. Override the
-detection with `debug:`, and read the result with `Traqio.isDebug`:
+The console has a **Live** mode and a **Test** mode. One SDK key serves both: each request
+says which environment the app runs in.
+
+| Environment | Console | Detected when |
+|---|---|---|
+| `production` | Live | nothing says the app is a test |
+| `sandbox` | Test | installed from TestFlight, or run by App Review: StoreKit's `AppTransaction` (iOS 16+), the App Store receipt below |
+| `debug` | Test | a build compiled in the Debug configuration (SwiftPM and CocoaPods build the SDK with your app's), or a simulator |
+
+Test data is never counted in Live reports, attributed, sent to ad networks or billed. The
+install is remembered per mode, so a Live app installed over a Test one on the same device
+still reports its own install.
+
+Not detected:
+
+- **TestFlight or App Review.** Apple gives the same answer for both, `sandbox`.
 
 ```swift
-Traqio.start(sdkKey: "SDK_KEY", endpoint: "https://api.traqio.app", debug: false)
+Traqio.start(sdkKey: "SDK_KEY", endpoint: "https://api.traqio.app", environment: "sandbox") // overrides the detection
+Traqio.environment // "production", "sandbox" or "debug"; nil until start has settled it
 ```
 
-Debug traffic shows in the console's **Debug** view, but it is never counted,
-attributed, forwarded to ad networks or billed. The install is remembered per mode,
-so a release build installed over a debug one still reports its own install.
+`debug: true` is short for `environment: "debug"`, `debug: false` for
+`environment: "production"`; `environment` wins when both are set. `Traqio.isDebug` is true
+in Test mode.
+
+When the store says one purchase is a test, mark that event: it goes to Test and never
+counts as revenue, whatever the app runs as.
+
+```swift
+Traqio.track("purchase", value: 9.99, currency: "EUR", transactionId: id, sandbox: true)
+```
 
 ## Requirements
 

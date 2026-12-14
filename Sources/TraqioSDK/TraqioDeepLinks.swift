@@ -56,7 +56,6 @@ enum TraqioDeepLinks {
   private static var sdkKey = ""
   private static var endpoint = ""
   private static var enabled = false
-  private static var debug = false
   private static var listeners: [(id: UUID, fn: (TraqioDeepLink) -> Void)] = []
   // Links resolved before anyone subscribed — a cold start resolves the opening
   // URL before the app has mounted the screen that registers `onDeepLink`.
@@ -81,11 +80,10 @@ enum TraqioDeepLinks {
   /// Called by `Traqio.start` when deep linking is on. `freshInstall` is read
   /// BEFORE the install is marked sent: an existing user updating to this SDK
   /// version must not be routed by somebody else's click from the same address.
-  static func start(sdkKey: String, endpoint: String, freshInstall: Bool, debug: Bool) {
+  static func start(sdkKey: String, endpoint: String, freshInstall: Bool) {
     q.async {
       self.sdkKey = sdkKey
       self.endpoint = endpoint
-      self.debug = debug
       enabled = true
       resolveDeferredOnce(freshInstall: freshInstall)
     }
@@ -189,7 +187,7 @@ enum TraqioDeepLinks {
   /// The two calls whose ANSWER matters. Nil on any failure.
   private static func postJson(_ body: [String: Any], path: String, done: @escaping (Answer?) -> Void) {
     var body = body
-    if debug { body["debug"] = true }
+    body.merge(Traqio.environmentFields) { _, new in new }
     guard let url = URL(string: "\(endpoint)\(path)"),
           let data = try? JSONSerialization.data(withJSONObject: body) else { done(nil); return }
     var req = URLRequest(url: url)
