@@ -13,6 +13,27 @@ import Foundation
 /// The server's caps and the shared rules (apps/api/src/product-analytics/screen.ts, identify.ts).
 enum TraqioAnalyticsRules {
   static let path = "/ingest/analytics"
+
+  /// A crash report → the properties of its `$error`, as `@traqio/core` builds them
+  /// (errors.ts `nativeCrashProps`) and the web snippet's shape: `message` (the
+  /// exception or signal NAME — never the reason), `stack` (≤ 1500), `fatal`,
+  /// `kind: "native_crash"`, `crashType`, `platform`, `appVersion`, `appBuild`,
+  /// `osVersion`. Nil when it has no name.
+  static func nativeCrashProps(_ report: [String: Any]) -> [String: Any]? {
+    func text(_ v: Any?, _ max: Int) -> String? {
+      guard let s = (v as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
+      return String(s.prefix(max))
+    }
+    guard let raw = text(report["name"], 1000), let head = raw.components(separatedBy: ": ").first, !head.isEmpty else { return nil }
+    var p: [String: Any] = ["message": String(head.prefix(300)), "fatal": true, "kind": "native_crash"]
+    if let stack = text(report["stack"], 1500) { p["stack"] = stack }
+    if let t = report["type"] as? String, t == "signal" || t == "exception" { p["crashType"] = t }
+    if let platform = report["platform"] as? String, platform == "ios" || platform == "android" { p["platform"] = platform }
+    if let v = text(report["appVersion"], 64) { p["appVersion"] = v }
+    if let v = text(report["appBuild"], 64) { p["appBuild"] = v }
+    if let v = text(report["osVersion"], 64) { p["osVersion"] = v }
+    return p
+  }
   /// 30 minutes without activity end a session — the web SDK's and PostHog's rule.
   static let sessionIdleMs: Int64 = 30 * 60 * 1000
   static let maxEventName = 128
@@ -353,6 +374,16 @@ struct TraqioAnalyticsState {
 
   mutating func unregister(_ key: String) {
     superProps[key] = nil
+  }
+
+  /// The crash an earlier run left on disk (`TraqioCrashReporter.takePending`) as a
+  /// `$error` (HQ cmxs7iy8), stamped at the crash's own instant so it lands in the
+  /// session it ended — or nil when the report is malformed.
+  mutating func nativeCrash(_ report: [String: Any], now: Int64, newId: () -> String) -> [String: Any]? {
+    guard let props = TraqioAnalyticsRules.nativeCrashProps(report) else { return nil }
+    let ts = (report["ts"] as? NSNumber)?.int64Value ?? (report["ts"] as? Double).map { Int64($0) }
+    let at = ts.map { $0 > 0 && $0 <= now ? $0 : now } ?? now
+    return stamp(["kind": "error"], props: props, now: at, newId: newId)
   }
 
   private mutating func stamp(_ event: [String: Any], props: [String: Any]?, now: Int64, newId: () -> String) -> [String: Any] {

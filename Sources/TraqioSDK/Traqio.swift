@@ -42,7 +42,7 @@ public enum Traqio {
   private static let superPropsKey = "traq_super_props"
   /// `group()`'s groups (B2B accounts), kept across launches beside the super-properties.
   private static let groupsKey = "traq_groups"
-  private static let sdkVersion = "0.6.0"
+  private static let sdkVersion = "0.7.0"
   private static let maxBatch = 20
   private static let maxQueue = 500
   private static let baseRetry: TimeInterval = 1
@@ -157,6 +157,13 @@ public enum Traqio {
   ///     answer with `setAdvertisingIdConsent(_:)`. Until then the IDFA is NOT read
   ///     (`collectAdvertisingId` is ignored) and the server holds the install's Meta /
   ///     TikTok postback, at most an hour, so the IDFA leaves with it.
+  ///   - captureCrashes: default FALSE (HQ cmxs7iy8). True installs native crash
+  ///     capture — uncaught NSException and fatal signals (SIGSEGV, SIGABRT, SIGBUS,
+  ///     SIGILL, SIGFPE, SIGTRAP), chained to the handlers already installed. A minimal
+  ///     report (name, frames, app version and build — never the exception's reason) is
+  ///     written to disk at crash time and sent as `$error` (`kind: "native_crash"`) at
+  ///     the next launch. Call `start` early (`didFinishLaunching`) and from the main
+  ///     thread: the signal handler's alternate stack is set up for the calling thread.
   ///   - environment: nil (default) = detected: a DEBUG build or a simulator (`debug`),
   ///     TestFlight and App Review (`sandbox`), the App Store (`production`) — see
   ///     `TraqioEnvironment`. `production` is the product's Live mode, the others its
@@ -165,12 +172,25 @@ public enum Traqio {
     sdkKey: String, endpoint: String, userId: String? = nil, deepLinking: Bool = true, consent: Bool? = nil,
     collectAdvertisingId: Bool = false, debug: Bool? = nil, testAds: Bool = false,
     adRevenue: TraqioAdRevenueOptions = TraqioAdRevenueOptions(),
-    waitForAdvertisingIdConsent: Bool = false, environment: String? = nil
+    waitForAdvertisingIdConsent: Bool = false, environment: String? = nil,
+    captureCrashes: Bool = false
   ) {
     // On the caller's thread, before any ad can load: the hooks must be in place
     // before the app's first `load`, and AppLovin wants its subscriber at launch.
     TraqioAdRevenueCapture.install(adRevenue)
+    // On the caller's thread too, as early as possible: the last run's crash first
+    // (read and removed), then this run's handlers.
+    let pendingCrash = captureCrashes ? TraqioCrashReporter.takePending() : nil
+    if captureCrashes { installCrashReporter() }
+    let crashSeenAt = nowMs()
     q.async {
+      if let report = pendingCrash {
+        var state = loadAnalyticsState()
+        if let e = state.nativeCrash(report, now: crashSeenAt, newId: { UUID().uuidString }) {
+          analyticsState = state
+          queueAnalytics(e)
+        }
+      }
       if started { return }
       started = true
       self.sdkKey = sdkKey
@@ -808,6 +828,16 @@ public enum Traqio {
     if let data = try? JSONSerialization.data(withJSONObject: arr) {
       UserDefaults.standard.set(data, forKey: queueKey)
     }
+  }
+
+  private static func installCrashReporter() {
+    let info = Bundle.main.infoDictionary
+    let os = ProcessInfo.processInfo.operatingSystemVersion
+    TraqioCrashReporter.install(
+      appVersion: info?["CFBundleShortVersionString"] as? String,
+      appBuild: info?["CFBundleVersion"] as? String,
+      osVersion: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
+    )
   }
 
   private static func buildContext() {

@@ -131,6 +131,18 @@ session — the device id, consent and pending events are kept, and events queue
 it still count for the signed-out user. `exposure` sends `$exposure` with `experiment` and
 `variant` (1–200 characters each), what the console's experiment analysis reads.
 
+## Errors and crashes (opt-in)
+
+Off by default. With `captureCrashes`, your app's native crashes show in the console under Analytics › Errors, tagged as native crashes, with the app version and the users affected:
+
+```swift
+Traqio.start(sdkKey: "YOUR_SDK_KEY", endpoint: "https://api.traqio.app", captureCrashes: true)
+```
+
+- Captured: an uncaught `NSException` and the fatal signals SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE and SIGTRAP. Call `start` early (`didFinishLaunching`), from the main thread.
+- At crash time a small report is written to disk by an async-signal-safe handler; it is sent at the next launch. Handlers installed before Traqio (another crash reporter) still receive the crash.
+- Privacy: the exception's or the signal's NAME (never the exception's reason), the stack, the app version and build. Nothing about the user is added. Signal reports hold raw addresses: symbolicate them with your dSYM and the `image` line at the top of the stack.
+
 ## Advertising id (opt-in)
 
 Off by default — the SDK reads no IDFA unless you turn it on, and **never shows the

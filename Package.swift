@@ -11,7 +11,10 @@ let package = Package(
     .library(name: "TraqioSDK", targets: ["TraqioSDK"]),
   ],
   targets: [
-    .target(name: "TraqioSDK", path: "Sources/TraqioSDK"),
+    // The async-signal-safe half of crash capture (HQ cmxs7iy8): a signal handler
+    // may only call async-signal-safe C, so it is C, in its own target.
+    .target(name: "TraqioCrashC", path: "Sources/TraqioCrashC"),
+    .target(name: "TraqioSDK", dependencies: ["TraqioCrashC"], path: "Sources/TraqioSDK"),
     // `swift test`: the pure ad revenue rules on any platform; the Google Mobile
     // Ads hooks (Objective-C runtime) on Apple platforms only.
     .testTarget(name: "TraqioSDKTests", dependencies: ["TraqioSDK"], path: "Tests/TraqioSDKTests"),
